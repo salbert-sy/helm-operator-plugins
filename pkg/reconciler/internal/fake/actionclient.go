@@ -20,9 +20,10 @@ import (
 	"context"
 	"errors"
 
-	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v4/pkg/action"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
+	helmrelease "helm.sh/helm/v4/pkg/release"
+	release "helm.sh/helm/v4/pkg/release/v1"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/operator-framework/helm-operator-plugins/pkg/client"
@@ -62,7 +63,7 @@ type ActionClient struct {
 	HandleHistory   func() ([]*release.Release, error)
 	HandleInstall   func() (*release.Release, error)
 	HandleUpgrade   func() (*release.Release, error)
-	HandleUninstall func() (*release.UninstallReleaseResponse, error)
+	HandleUninstall func() (*helmrelease.UninstallReleaseResponse, error)
 	HandleReconcile func() error
 	HandleConfig    func() *action.Configuration
 }
@@ -74,8 +75,8 @@ func NewActionClient() ActionClient {
 	historyFunc := func(err error) func() ([]*release.Release, error) {
 		return func() ([]*release.Release, error) { return nil, err }
 	}
-	uninstFunc := func(err error) func() (*release.UninstallReleaseResponse, error) {
-		return func() (*release.UninstallReleaseResponse, error) { return nil, err }
+	uninstFunc := func(err error) func() (*helmrelease.UninstallReleaseResponse, error) {
+		return func() (*helmrelease.UninstallReleaseResponse, error) { return nil, err }
 	}
 	recFunc := func(err error) func() error {
 		return func() error { return err }
@@ -161,7 +162,7 @@ func (c *ActionClient) Upgrade(name, namespace string, chrt *chart.Chart, vals m
 	return c.HandleUpgrade()
 }
 
-func (c *ActionClient) Uninstall(name string, opts ...client.UninstallOption) (*release.UninstallReleaseResponse, error) {
+func (c *ActionClient) Uninstall(name string, opts ...client.UninstallOption) (*helmrelease.UninstallReleaseResponse, error) {
 	c.Uninstalls = append(c.Uninstalls, UninstallCall{name, opts})
 	return c.HandleUninstall()
 }

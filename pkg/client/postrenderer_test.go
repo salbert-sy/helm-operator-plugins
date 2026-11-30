@@ -5,9 +5,10 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/kube"
-	"helm.sh/helm/v3/pkg/postrender"
+	"helm.sh/helm/v4/pkg/action"
+	"helm.sh/helm/v4/pkg/kube"
+	"helm.sh/helm/v4/pkg/postrenderer"
+	helmrelease "helm.sh/helm/v4/pkg/release"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
@@ -21,7 +22,7 @@ import (
 var _ = Describe("chainedPostRenderer", func() {
 	var (
 		cpr           chainedPostRenderer
-		pr1, pr2, pr3 postrender.PostRenderer
+		pr1, pr2, pr3 postrenderer.PostRenderer
 	)
 	BeforeEach(func() {
 		cpr = nil
@@ -73,7 +74,7 @@ var _ = Describe("chainedPostRenderer", func() {
 var _ = Describe("PostRender install options", func() {
 	var (
 		install *action.Install
-		add     postrender.PostRenderer
+		add     postrenderer.PostRenderer
 	)
 
 	BeforeEach(func() {
@@ -118,7 +119,7 @@ var _ = Describe("PostRender install options", func() {
 var _ = Describe("PostRender upgrade options", func() {
 	var (
 		upgrade *action.Upgrade
-		add     postrender.PostRenderer
+		add     postrenderer.PostRenderer
 	)
 
 	BeforeEach(func() {
@@ -204,13 +205,13 @@ var _ = Describe("ownerPostRenderer", func() {
 
 func getTestManifest() string {
 	testChart := testutil.MustLoadChart("../../pkg/internal/testdata/test-chart-1.2.0.tgz")
-	i := action.NewInstall(&action.Configuration{})
-	i.DryRun = true
-	i.DryRunOption = "client"
+	i := action.NewInstall(action.NewConfiguration())
+	i.DryRunStrategy = action.DryRunClient
 	i.Replace = true
 	i.ReleaseName = "release-name"
-	i.ClientOnly = true
 	rel, err := i.Run(&testChart, nil)
 	Expect(err).ToNot(HaveOccurred())
-	return rel.Manifest
+	acc, err := helmrelease.NewAccessor(rel)
+	Expect(err).ToNot(HaveOccurred())
+	return acc.Manifest()
 }

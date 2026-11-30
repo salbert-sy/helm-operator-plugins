@@ -31,12 +31,14 @@ import (
 	. "github.com/onsi/gomega/gstruct"
 
 	"github.com/go-logr/logr"
-	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/chartutil"
-	"helm.sh/helm/v3/pkg/release"
-	"helm.sh/helm/v3/pkg/releaseutil"
-	"helm.sh/helm/v3/pkg/storage/driver"
+	"helm.sh/helm/v4/pkg/action"
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
+	helmrelease "helm.sh/helm/v4/pkg/release"
+	releasecommon "helm.sh/helm/v4/pkg/release/common"
+	release "helm.sh/helm/v4/pkg/release/v1"
+	releaseutil "helm.sh/helm/v4/pkg/release/v1/util"
+	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -400,7 +402,7 @@ var _ = Describe("Reconciler", func() {
 		_ = Describe("WithPreHook", func() {
 			It("should set a reconciler prehook", func() {
 				called := false
-				preHook := hook.PreHookFunc(func(*unstructured.Unstructured, chartutil.Values, logr.Logger) error {
+				preHook := hook.PreHookFunc(func(*unstructured.Unstructured, chartcommon.Values, logr.Logger) error {
 					called = true
 					return nil
 				})
@@ -425,22 +427,22 @@ var _ = Describe("Reconciler", func() {
 		})
 		_ = Describe("WithValueMapper", func() {
 			It("should set the reconciler value mapper", func() {
-				mapper := values.MapperFunc(func(chartutil.Values) chartutil.Values {
-					return chartutil.Values{"mapped": true}
+				mapper := values.MapperFunc(func(chartcommon.Values) chartcommon.Values {
+					return chartcommon.Values{"mapped": true}
 				})
 				Expect(WithValueMapper(mapper)(r)).To(Succeed())
 				Expect(r.valueMapper).NotTo(BeNil())
-				Expect(r.valueMapper.Map(chartutil.Values{})).To(Equal(chartutil.Values{"mapped": true}))
+				Expect(r.valueMapper.Map(chartcommon.Values{})).To(Equal(chartcommon.Values{"mapped": true}))
 			})
 		})
 		_ = Describe("WithValueTranslator", func() {
 			It("should set the reconciler value translator", func() {
-				translator := values.TranslatorFunc(func(_ context.Context, _ *unstructured.Unstructured) (chartutil.Values, error) {
-					return chartutil.Values{"translated": true}, nil
+				translator := values.TranslatorFunc(func(_ context.Context, _ *unstructured.Unstructured) (chartcommon.Values, error) {
+					return chartcommon.Values{"translated": true}, nil
 				})
 				Expect(WithValueTranslator(translator)(r)).To(Succeed())
 				Expect(r.valueTranslator).NotTo(BeNil())
-				Expect(r.valueTranslator.Translate(context.Background(), &unstructured.Unstructured{})).To(Equal(chartutil.Values{"translated": true}))
+				Expect(r.valueTranslator.Translate(context.Background(), &unstructured.Unstructured{})).To(Equal(chartcommon.Values{"translated": true}))
 			})
 		})
 		_ = Describe("WithSelector", func() {
@@ -1051,7 +1053,7 @@ var _ = Describe("Reconciler", func() {
 					})
 					When("value translator fails", func() {
 						BeforeEach(func() {
-							r.valueTranslator = values.TranslatorFunc(func(_ context.Context, _ *unstructured.Unstructured) (chartutil.Values, error) {
+							r.valueTranslator = values.TranslatorFunc(func(_ context.Context, _ *unstructured.Unstructured) (chartcommon.Values, error) {
 								return nil, errors.New("translation failure")
 							})
 						})
@@ -1100,7 +1102,7 @@ var _ = Describe("Reconciler", func() {
 						})
 						When("state is Failed", func() {
 							BeforeEach(func() {
-								currentRelease.Info.Status = release.StatusFailed
+								currentRelease.Info.Status = releasecommon.StatusFailed
 								Expect(actionConf.Releases.Update(currentRelease)).To(Succeed())
 							})
 							It("upgrades the release", func() {
@@ -1120,7 +1122,7 @@ var _ = Describe("Reconciler", func() {
 						})
 						When("state is Superseded", func() {
 							BeforeEach(func() {
-								currentRelease.Info.Status = release.StatusSuperseded
+								currentRelease.Info.Status = releasecommon.StatusSuperseded
 								Expect(actionConf.Releases.Update(currentRelease)).To(Succeed())
 							})
 							It("upgrades the release", func() {
@@ -1250,10 +1252,10 @@ var _ = Describe("Reconciler", func() {
 							BeforeEach(func() {
 								ac := helmfake.NewActionClient()
 								ac.HandleGet = func() (*release.Release, error) {
-									return &release.Release{Name: "test", Version: 1, Manifest: "manifest: 1", Info: &release.Info{Status: release.StatusDeployed}}, nil
+									return &release.Release{Name: "test", Version: 1, Manifest: "manifest: 1", Info: &release.Info{Status: releasecommon.StatusDeployed}}, nil
 								}
 								ac.HandleUpgrade = func() (*release.Release, error) {
-									return &release.Release{Name: "test", Version: 2, Manifest: "manifest: 1", Info: &release.Info{Status: release.StatusDeployed}}, nil
+									return &release.Release{Name: "test", Version: 2, Manifest: "manifest: 1", Info: &release.Info{Status: releasecommon.StatusDeployed}}, nil
 								}
 								ac.HandleReconcile = func() error {
 									return errors.New("reconciliation failed: foobar")
@@ -1363,7 +1365,7 @@ var _ = Describe("Reconciler", func() {
 								ac.HandleGet = func() (*release.Release, error) {
 									return &release.Release{Name: "test", Version: 1, Manifest: "manifest: 1"}, nil
 								}
-								ac.HandleUninstall = func() (*release.UninstallReleaseResponse, error) {
+								ac.HandleUninstall = func() (*helmrelease.UninstallReleaseResponse, error) {
 									return nil, errors.New("uninstall failed: foobar")
 								}
 								r.actionClientGetter = helmfake.NewActionClientGetter(&ac, nil)
@@ -1848,7 +1850,7 @@ func verifyNoRelease(ctx context.Context, cl client.Client, ns string, name stri
 func verifyHooksCalled(ctx context.Context, r *Reconciler, req reconcile.Request) {
 	buf := &bytes.Buffer{}
 	By("setting up a pre and post hook", func() {
-		preHook := hook.PreHookFunc(func(*unstructured.Unstructured, chartutil.Values, logr.Logger) error {
+		preHook := hook.PreHookFunc(func(*unstructured.Unstructured, chartcommon.Values, logr.Logger) error {
 			return errors.New("pre hook foobar")
 		})
 		postHook := hook.PostHookFunc(func(*unstructured.Unstructured, release.Release, logr.Logger) error {
