@@ -42,7 +42,7 @@ package annotation
 import (
 	"strconv"
 
-	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v4/pkg/action"
 
 	helmclient "github.com/operator-framework/helm-operator-plugins/pkg/client"
 )
@@ -151,7 +151,7 @@ func (u UpgradeForce) UpgradeOption(val string) helmclient.UpgradeOption {
 		force = v
 	}
 	return func(upgrade *action.Upgrade) error {
-		upgrade.Force = force
+		upgrade.ForceReplace = force
 		return nil
 	}
 }

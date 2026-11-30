@@ -22,8 +22,8 @@ import (
 	"os"
 	"time"
 
-	"helm.sh/helm/v3/pkg/chartutil"
-	"helm.sh/helm/v3/pkg/strvals"
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
+	"helm.sh/helm/v4/pkg/strvals"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/operator-framework/helm-operator-plugins/pkg/values"
@@ -33,9 +33,9 @@ var DefaultWaitForDeletionTimeout = 30 * time.Second
 
 var DefaultMaxReleaseHistory = 10
 
-var DefaultMapper = values.MapperFunc(func(v chartutil.Values) chartutil.Values { return v })
+var DefaultMapper = values.MapperFunc(func(v chartcommon.Values) chartcommon.Values { return v })
 
-var DefaultTranslator = values.TranslatorFunc(func(_ context.Context, u *unstructured.Unstructured) (chartutil.Values, error) {
+var DefaultTranslator = values.TranslatorFunc(func(_ context.Context, u *unstructured.Unstructured) (chartcommon.Values, error) {
 	return getSpecMap(u)
 })
 
@@ -45,10 +45,36 @@ func ApplyOverrides(overrideValues map[string]string, obj *unstructured.Unstruct
 		return err
 	}
 	for inK, inV := range overrideValues {
+		if err := validateOverrideKey(inK); err != nil {
+			return err
+		}
 		val := fmt.Sprintf("%s=%s", inK, os.ExpandEnv(inV))
 		if err := strvals.ParseInto(val, specMap); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateOverrideKey rejects keys with an unterminated list index (e.g. "foo[").
+// Helm v4 strvals silently ignores such keys instead of returning an error.
+func validateOverrideKey(key string) error {
+	open := false
+	escaped := false
+	for _, r := range key {
+		switch {
+		case escaped:
+			escaped = false
+		case r == '\\':
+			escaped = true
+		case r == '[':
+			open = true
+		case r == ']':
+			open = false
+		}
+	}
+	if open {
+		return fmt.Errorf("invalid override key %q: error parsing index: unterminated list index", key)
 	}
 	return nil
 }

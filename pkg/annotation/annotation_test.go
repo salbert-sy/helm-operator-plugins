@@ -19,7 +19,7 @@ package annotation
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v4/pkg/action"
 )
 
 var _ = Describe("Annotation", func() {
@@ -150,19 +150,19 @@ var _ = Describe("Annotation", func() {
 
 			It("should force upgrades", func() {
 				Expect(a.UpgradeOption("true")(&upgrade)).To(Succeed())
-				Expect(upgrade.Force).To(BeTrue())
+				Expect(upgrade.ForceReplace).To(BeTrue())
 			})
 
 			It("should not force upgrades", func() {
-				upgrade.Force = true
+				upgrade.ForceReplace = true
 				Expect(a.UpgradeOption("false")(&upgrade)).To(Succeed())
-				Expect(upgrade.Force).To(BeFalse())
+				Expect(upgrade.ForceReplace).To(BeFalse())
 			})
 
 			It("should default to not forcing upgrades", func() {
-				upgrade.Force = true
+				upgrade.ForceReplace = true
 				Expect(a.UpgradeOption("invalid")(&upgrade)).To(Succeed())
-				Expect(upgrade.Force).To(BeFalse())
+				Expect(upgrade.ForceReplace).To(BeFalse())
 			})
 		})
 

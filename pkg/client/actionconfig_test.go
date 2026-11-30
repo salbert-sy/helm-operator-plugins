@@ -24,10 +24,12 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/kube"
-	"helm.sh/helm/v3/pkg/release"
-	"helm.sh/helm/v3/pkg/storage/driver"
+	"helm.sh/helm/v4/pkg/action"
+	"helm.sh/helm/v4/pkg/kube"
+	helmrelease "helm.sh/helm/v4/pkg/release"
+	releasecommon "helm.sh/helm/v4/pkg/release/common"
+	release "helm.sh/helm/v4/pkg/release/v1"
+	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -113,11 +115,12 @@ metadata:
 
 				By("Installing a release")
 				i := action.NewInstall(ac)
+				i.WaitStrategy = kube.HookOnlyStrategy
 				i.ReleaseName = fmt.Sprintf("release-name-%s", rand.String(8))
 				i.Namespace = obj.GetNamespace()
 				rel, err := i.Run(&chrt, nil)
 				Expect(err).ToNot(HaveOccurred())
-				Expect(rel.Namespace).To(Equal(obj.GetNamespace()))
+				Expect(rel).To(HaveField("Namespace", obj.GetNamespace()))
 
 				By("Verifying the release secret is created in the storage namespace")
 				secretKey := types.NamespacedName{
@@ -129,7 +132,7 @@ metadata:
 				Expect(secret.OwnerReferences).To(HaveLen(1))
 
 				By("Uninstalling the release")
-				_, err = action.NewUninstall(ac).Run(i.ReleaseName)
+				_, err = newHookOnlyUninstall(ac).Run(i.ReleaseName)
 				Expect(err).ToNot(HaveOccurred())
 
 				By("Deleting the storage namespace")
@@ -145,11 +148,12 @@ metadata:
 
 				By("Installing a release")
 				i := action.NewInstall(ac)
+				i.WaitStrategy = kube.HookOnlyStrategy
 				i.ReleaseName = fmt.Sprintf("release-name-%s", rand.String(8))
 				i.Namespace = obj.GetNamespace()
 				rel, err := i.Run(&chrt, nil)
 				Expect(err).ToNot(HaveOccurred())
-				Expect(rel.Namespace).To(Equal(obj.GetNamespace()))
+				Expect(rel).To(HaveField("Namespace", obj.GetNamespace()))
 
 				By("Verifying the release secret has no owner references")
 				secretKey := types.NamespacedName{
@@ -161,7 +165,7 @@ metadata:
 				Expect(secret.OwnerReferences).To(BeEmpty())
 
 				By("Uninstalling the release")
-				_, err = action.NewUninstall(ac).Run(i.ReleaseName)
+				_, err = newHookOnlyUninstall(ac).Run(i.ReleaseName)
 				Expect(err).ToNot(HaveOccurred())
 			})
 
@@ -207,9 +211,9 @@ metadata:
 				ac, err := acg.ActionConfigFor(context.Background(), testObject("test1"))
 				Expect(err).ToNot(HaveOccurred())
 
-				expected := &release.Release{Name: "test1", Version: 2, Info: &release.Info{Status: release.StatusDeployed}}
+				expected := &release.Release{Name: "test1", Version: 2, Info: &release.Info{Status: releasecommon.StatusDeployed}}
 				Expect(ac.Releases.Create(expected)).To(Succeed())
-				actual, err := storageDriver.List(func(_ *release.Release) bool { return true })
+				actual, err := storageDriver.List(func(_ helmrelease.Releaser) bool { return true })
 				Expect(err).ToNot(HaveOccurred())
 				Expect(actual).To(HaveLen(1))
 				Expect(actual[0]).To(Equal(expected))
@@ -237,3 +241,9 @@ metadata:
 		})
 	})
 })
+
+func newHookOnlyUninstall(cfg *action.Configuration) *action.Uninstall {
+	u := action.NewUninstall(cfg)
+	u.WaitStrategy = kube.HookOnlyStrategy
+	return u
+}

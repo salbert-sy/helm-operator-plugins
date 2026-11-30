@@ -24,21 +24,25 @@ import (
 	"fmt"
 
 	"gomodules.xyz/jsonpatch/v2"
-	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/chart"
-	helmkube "helm.sh/helm/v3/pkg/kube"
-	"helm.sh/helm/v3/pkg/release"
-	"helm.sh/helm/v3/pkg/releaseutil"
-	"helm.sh/helm/v3/pkg/storage/driver"
+	"helm.sh/helm/v4/pkg/action"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
+	helmkube "helm.sh/helm/v4/pkg/kube"
+	helmrelease "helm.sh/helm/v4/pkg/release"
+	release "helm.sh/helm/v4/pkg/release/v1"
+	releaseutil "helm.sh/helm/v4/pkg/release/v1/util"
+	"helm.sh/helm/v4/pkg/storage/driver"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextv1beta1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/cli-runtime/pkg/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/operator-framework/helm-operator-plugins/pkg/internal/releaser"
 )
 
 type ActionClientGetter interface {
@@ -56,7 +60,7 @@ type ActionInterface interface {
 	History(name string, opts ...HistoryOption) ([]*release.Release, error)
 	Install(name, namespace string, chrt *chart.Chart, vals map[string]interface{}, opts ...InstallOption) (*release.Release, error)
 	Upgrade(name, namespace string, chrt *chart.Chart, vals map[string]interface{}, opts ...UpgradeOption) (*release.Release, error)
-	Uninstall(name string, opts ...UninstallOption) (*release.UninstallReleaseResponse, error)
+	Uninstall(name string, opts ...UninstallOption) (*helmrelease.UninstallReleaseResponse, error)
 	Reconcile(rel *release.Release) error
 	Config() *action.Configuration
 }
@@ -225,7 +229,11 @@ func (c *actionClient) Get(name string, opts ...GetOption) (*release.Release, er
 			return nil, err
 		}
 	}
-	return get.Run(name)
+	rel, err := get.Run(name)
+	if err != nil {
+		return nil, err
+	}
+	return releaser.ToV1(rel)
 }
 
 // History returns the release history for a given release name. The releases are sorted
@@ -237,7 +245,11 @@ func (c *actionClient) History(name string, opts ...HistoryOption) ([]*release.R
 			return nil, err
 		}
 	}
-	rels, err := history.Run(name)
+	relsi, err := history.Run(name)
+	if err != nil {
+		return nil, err
+	}
+	rels, err := releaser.ToV1List(relsi)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +259,7 @@ func (c *actionClient) History(name string, opts ...HistoryOption) ([]*release.R
 
 func (c *actionClient) Install(name, namespace string, chrt *chart.Chart, vals map[string]interface{}, opts ...InstallOption) (*release.Release, error) {
 	install := action.NewInstall(c.conf)
+	install.WaitStrategy = helmkube.HookOnlyStrategy
 	for _, o := range concat(c.defaultInstallOpts, opts...) {
 		if err := o(install); err != nil {
 			return nil, err
@@ -254,10 +267,10 @@ func (c *actionClient) Install(name, namespace string, chrt *chart.Chart, vals m
 	}
 	install.ReleaseName = name
 	install.Namespace = namespace
-	c.conf.Log("Starting install")
-	rel, err := install.Run(chrt, vals)
+	c.conf.Logger().Debug("starting install", "release", name, "namespace", namespace)
+	rel, err := runReturningV1(install.Run(chrt, vals))
 	if err != nil {
-		c.conf.Log("Install failed")
+		c.conf.Logger().Debug("install failed", "release", name, "namespace", namespace, "error", err)
 		if c.enableFailureRollbacks && rel != nil {
 			// Uninstall the failed release installation so that we can retry
 			// the installation again during the next reconciliation. In many
@@ -284,17 +297,27 @@ func (c *actionClient) Install(name, namespace string, chrt *chart.Chart, vals m
 
 func (c *actionClient) Upgrade(name, namespace string, chrt *chart.Chart, vals map[string]interface{}, opts ...UpgradeOption) (*release.Release, error) {
 	upgrade := action.NewUpgrade(c.conf)
+	upgrade.WaitStrategy = helmkube.HookOnlyStrategy
 	for _, o := range concat(c.defaultUpgradeOpts, opts...) {
 		if err := o(upgrade); err != nil {
 			return nil, err
 		}
 	}
 	upgrade.Namespace = namespace
-	rel, err := upgrade.Run(name, chrt, vals)
+	rel, err := runReturningV1(upgrade.Run(name, chrt, vals))
 	if err != nil {
 		if c.enableFailureRollbacks && rel != nil {
 			rollbackOpts := append([]RollbackOption{func(rollback *action.Rollback) error {
-				rollback.Force = true
+				// Roll back using the same apply method as the failed upgrade.
+				// Helm rejects combining server-side apply with force replace,
+				// so force field ownership conflicts instead when using SSA.
+				if rel.ApplyMethod == string(release.ApplyMethodServerSideApply) {
+					rollback.ServerSideApply = "true"
+					rollback.ForceConflicts = true
+				} else {
+					rollback.ServerSideApply = "false"
+					rollback.ForceReplace = true
+				}
 				rollback.MaxHistory = upgrade.MaxHistory
 				return nil
 			}}, c.upgradeFailureRollbackOpts...)
@@ -316,6 +339,7 @@ func (c *actionClient) Upgrade(name, namespace string, chrt *chart.Chart, vals m
 
 func (c *actionClient) rollback(name string, opts ...RollbackOption) error {
 	rollback := action.NewRollback(c.conf)
+	rollback.WaitStrategy = helmkube.HookOnlyStrategy
 	for _, o := range opts {
 		if err := o(rollback); err != nil {
 			return err
@@ -324,12 +348,13 @@ func (c *actionClient) rollback(name string, opts ...RollbackOption) error {
 	return rollback.Run(name)
 }
 
-func (c *actionClient) Uninstall(name string, opts ...UninstallOption) (*release.UninstallReleaseResponse, error) {
+func (c *actionClient) Uninstall(name string, opts ...UninstallOption) (*helmrelease.UninstallReleaseResponse, error) {
 	return c.uninstall(name, concat(c.defaultUninstallOpts, opts...)...)
 }
 
-func (c *actionClient) uninstall(name string, opts ...UninstallOption) (*release.UninstallReleaseResponse, error) {
+func (c *actionClient) uninstall(name string, opts ...UninstallOption) (*helmrelease.UninstallReleaseResponse, error) {
 	uninstall := action.NewUninstall(c.conf)
+	uninstall.WaitStrategy = helmkube.HookOnlyStrategy
 	for _, o := range opts {
 		if err := o(uninstall); err != nil {
 			return nil, err
@@ -346,6 +371,14 @@ func (c *actionClient) Reconcile(rel *release.Release) error {
 	return infos.Visit(func(expected *resource.Info, err error) error {
 		if err != nil {
 			return fmt.Errorf("visit error: %w", err)
+		}
+
+		// The release manifest does not contain the ownership metadata that Helm
+		// adds when applying resources. Add it so that recreated or patched
+		// resources are still recognized as owned by the release, which Helm
+		// verifies before deleting them on uninstall.
+		if err := setReleaseOwnershipMetadata(expected.Object, rel.Name, rel.Namespace); err != nil {
+			return fmt.Errorf("set ownership metadata: %w", err)
 		}
 
 		helper := resource.NewHelper(expected.Client, expected.Mapping)
@@ -377,6 +410,35 @@ func (c *actionClient) Reconcile(rel *release.Release) error {
 		}
 		return nil
 	})
+}
+
+const (
+	helmManagedByLabel             = "app.kubernetes.io/managed-by"
+	helmManagedByValue             = "Helm"
+	helmReleaseNameAnnotation      = "meta.helm.sh/release-name"
+	helmReleaseNamespaceAnnotation = "meta.helm.sh/release-namespace"
+)
+
+func setReleaseOwnershipMetadata(obj runtime.Object, releaseName, releaseNamespace string) error {
+	accessor, err := meta.Accessor(obj)
+	if err != nil {
+		return err
+	}
+	labels := accessor.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[helmManagedByLabel] = helmManagedByValue
+	accessor.SetLabels(labels)
+
+	annotations := accessor.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[helmReleaseNameAnnotation] = releaseName
+	annotations[helmReleaseNamespaceAnnotation] = releaseNamespace
+	accessor.SetAnnotations(annotations)
+	return nil
 }
 
 func createPatch(existing runtime.Object, expected *resource.Info) ([]byte, apitypes.PatchType, error) {
@@ -451,6 +513,18 @@ func createJSONMergePatch(existingJSON, expectedJSON []byte) ([]byte, error) {
 	}
 
 	return json.Marshal(patchOps)
+}
+
+// runReturningV1 converts the result of a Helm action that returns a
+// release.Releaser into a v1 release, preserving the original error. Helm may
+// return a partial release alongside an error, so the release is converted
+// even when err is non-nil.
+func runReturningV1(rel helmrelease.Releaser, err error) (*release.Release, error) {
+	r, convErr := releaser.ToV1(rel)
+	if convErr != nil {
+		return nil, errors.Join(err, convErr)
+	}
+	return r, err
 }
 
 func concat[T any](s1 []T, s2 ...T) []T {

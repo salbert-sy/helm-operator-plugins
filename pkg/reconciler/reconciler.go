@@ -26,11 +26,14 @@ import (
 
 	"github.com/go-logr/logr"
 	errs "github.com/pkg/errors"
-	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/chartutil"
-	"helm.sh/helm/v3/pkg/release"
-	"helm.sh/helm/v3/pkg/storage/driver"
+	"helm.sh/helm/v4/pkg/action"
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
+	chartutil "helm.sh/helm/v4/pkg/chart/common/util"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
+	helmrelease "helm.sh/helm/v4/pkg/release"
+	releasecommon "helm.sh/helm/v4/pkg/release/common"
+	release "helm.sh/helm/v4/pkg/release/v1"
+	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -556,7 +559,7 @@ type ControllerSetup interface {
 // ControllerSetupFunc allows configuring a controller's builder.
 type ControllerSetupFunc func(c ControllerSetup) error
 
-// Reconcile reconciles a CR that defines a Helm v3 release.
+// Reconcile reconciles a CR that defines a Helm release.
 //
 //   - If a release does not exist for this CR, a new release is installed.
 //   - If a release exists and the CR spec has changed since the last,
@@ -739,18 +742,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	return ctrl.Result{RequeueAfter: r.reconcilePeriod}, nil
 }
 
-func (r *Reconciler) getValues(ctx context.Context, obj *unstructured.Unstructured) (chartutil.Values, error) {
+func (r *Reconciler) getValues(ctx context.Context, obj *unstructured.Unstructured) (chartcommon.Values, error) {
 	if err := internalvalues.ApplyOverrides(r.overrideValues, obj); err != nil {
-		return chartutil.Values{}, err
+		return chartcommon.Values{}, err
 	}
 	vals, err := r.valueTranslator.Translate(ctx, obj)
 	if err != nil {
-		return chartutil.Values{}, err
+		return chartcommon.Values{}, err
 	}
 	vals = r.valueMapper.Map(vals)
 	vals, err = chartutil.CoalesceValues(r.chrt, vals)
 	if err != nil {
-		return chartutil.Values{}, err
+		return chartcommon.Values{}, err
 	}
 	return vals, nil
 }
@@ -823,8 +826,7 @@ func (r *Reconciler) getReleaseState(client helmclient.ActionInterface, obj meta
 		}
 	}
 	opts = append(opts, func(u *action.Upgrade) error {
-		u.DryRun = true
-		u.DryRunOption = "server"
+		u.DryRunStrategy = action.DryRunServer
 		return nil
 	})
 	specRelease, err := client.Upgrade(obj.GetName(), obj.GetNamespace(), r.chrt, vals, opts...)
@@ -832,8 +834,8 @@ func (r *Reconciler) getReleaseState(client helmclient.ActionInterface, obj meta
 		return currentRelease, stateError, err
 	}
 	if specRelease.Manifest != currentRelease.Manifest ||
-		currentRelease.Info.Status == release.StatusFailed ||
-		currentRelease.Info.Status == release.StatusSuperseded {
+		currentRelease.Info.Status == releasecommon.StatusFailed ||
+		currentRelease.Info.Status == releasecommon.StatusSuperseded {
 		return currentRelease, stateNeedsUpgrade, nil
 	}
 	return currentRelease, stateUnchanged, nil
@@ -950,11 +952,16 @@ func (r *Reconciler) doUninstall(actionClient helmclient.ActionInterface, u *upd
 		)
 		return err
 	} else {
-		log.Info("Release uninstalled", "name", resp.Release.Name, "version", resp.Release.Version)
+		acc, err := helmrelease.NewAccessor(resp.Release)
+		if err != nil {
+			log.Info("Release uninstalled", "warning", fmt.Sprintf("unable to read uninstalled release: %v", err))
+		} else {
+			log.Info("Release uninstalled", "name", acc.Name(), "version", acc.Version())
 
-		// If log verbosity is higher, output Helm Release Manifest that was uninstalled
-		if log.V(4).Enabled() {
-			fmt.Println(diff.Generate(resp.Release.Manifest, ""))
+			// If log verbosity is higher, output Helm Release Manifest that was uninstalled
+			if log.V(4).Enabled() {
+				fmt.Println(diff.Generate(acc.Manifest(), ""))
+			}
 		}
 	}
 	u.Update(updater.RemoveFinalizer(uninstallFinalizer))

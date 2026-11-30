@@ -19,12 +19,13 @@ package client
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/go-logr/logr"
-	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/kube"
-	"helm.sh/helm/v3/pkg/storage"
-	"helm.sh/helm/v3/pkg/storage/driver"
+	"helm.sh/helm/v4/pkg/action"
+	"helm.sh/helm/v4/pkg/kube"
+	"helm.sh/helm/v4/pkg/storage"
+	"helm.sh/helm/v4/pkg/storage/driver"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
@@ -168,8 +169,9 @@ func (acg *actionConfigGetter) ActionConfigFor(ctx context.Context, obj client.O
 	clientKC := kube.New(clientRCG)
 	clientKC.Namespace = clientNamespace
 
-	// Setup the debug log function that Helm will use
-	debugLog := getDebugLogger(ctx)
+	// Setup the debug log handler that Helm will use
+	logHandler := getDebugLogHandler(ctx)
+	clientKC.SetLogger(logHandler)
 
 	storageRestConfig, err := acg.objectToStorageRestConfig(ctx, obj, acg.baseRestConfig)
 	if err != nil {
@@ -183,23 +185,47 @@ func (acg *actionConfigGetter) ActionConfigFor(ctx context.Context, obj client.O
 
 	// Initialize the storage backend
 	s := storage.Init(d)
+	s.SetLogger(logHandler)
 
-	return &action.Configuration{
-		RESTClientGetter: clientRCG,
-		Releases:         s,
-		KubeClient:       clientKC,
-		Log:              debugLog,
-	}, nil
+	cfg := action.NewConfiguration(action.ConfigurationSetLogger(logHandler))
+	cfg.RESTClientGetter = clientRCG
+	cfg.Releases = s
+	cfg.KubeClient = clientKC
+	return cfg, nil
 }
 
-func getDebugLogger(ctx context.Context) func(format string, v ...interface{}) {
+// getDebugLogHandler returns a slog.Handler that forwards Helm's log records
+// to the logr.Logger found in ctx. All records are emitted at V(1), regardless
+// of their slog level, to match the debug-only logging Helm v3 provided.
+func getDebugLogHandler(ctx context.Context) slog.Handler {
 	logger, err := logr.FromContext(ctx)
 	if err != nil {
-		return func(_ string, _ ...interface{}) {}
+		return slog.DiscardHandler
 	}
-	return func(format string, v ...interface{}) {
-		logger.V(1).Info(fmt.Sprintf(format, v...))
-	}
+	return debugLevelHandler{logr.ToSlogHandler(logger.V(1))}
+}
+
+// debugLevelHandler flattens every record to slog.LevelInfo before
+// delegating, so that the V level of the wrapped logr-backed handler applies.
+type debugLevelHandler struct {
+	slog.Handler
+}
+
+func (h debugLevelHandler) Enabled(ctx context.Context, _ slog.Level) bool {
+	return h.Handler.Enabled(ctx, slog.LevelInfo)
+}
+
+func (h debugLevelHandler) Handle(ctx context.Context, r slog.Record) error {
+	r.Level = slog.LevelInfo
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h debugLevelHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return debugLevelHandler{h.Handler.WithAttrs(attrs)}
+}
+
+func (h debugLevelHandler) WithGroup(name string) slog.Handler {
+	return debugLevelHandler{h.Handler.WithGroup(name)}
 }
 
 type SecretsStorageDriverOpts struct {
@@ -227,7 +253,7 @@ func DefaultSecretsStorageDriver(opts SecretsStorageDriverOpts) ObjectToStorageD
 			secretClient = NewOwnerRefSecretClient(secretClient, []metav1.OwnerReference{*ownerRef}, MatchAllSecrets)
 		}
 		d := driver.NewSecrets(secretClient)
-		d.Log = getDebugLogger(ctx)
+		d.SetLogger(getDebugLogHandler(ctx))
 		return d, nil
 	}
 }
